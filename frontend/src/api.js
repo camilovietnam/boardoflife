@@ -138,6 +138,20 @@ export function updateHealthbar(section, health) {
   return requestWithFields(`/api/healthbars/${encodeURIComponent(section)}`, { method: 'PUT', body: { health } });
 }
 
+/**
+ * month is "YYYY-MM". Pass an AbortSignal to cancel a stale request (rejects with AbortError).
+ * -> { month, items: [{ id, type: 'weight_training' | 'swimming', date: 'YYYY-MM-DD', created_at }] }
+ */
+export function listExerciseSessions(month, { signal } = {}) {
+  const params = new URLSearchParams({ month });
+  return requestWithFields(`/api/exercise-sessions?${params}`, { method: 'GET', signal });
+}
+
+/** { type, date } with date = the user's LOCAL "YYYY-MM-DD". -> the created Session (201). */
+export function createExerciseSession({ type, date }) {
+  return requestWithFields('/api/exercise-sessions', { method: 'POST', body: { type, date } });
+}
+
 export function logout() {
   return request('/api/auth/logout', { method: 'POST', notifyUnauthorized: false });
 }

@@ -34,13 +34,14 @@ type Record struct {
 // Store is the persistence port of the healthbars package. Every method is
 // scoped to userID; section must already be validated with ValidSection.
 type Store interface {
-	// Get returns the bar, first creating it at full health when the user
-	// has none for that section yet.
+	// Get returns the bar, first creating it at the default health (the
+	// healthbars.health column default) when the user has none yet.
 	Get(ctx context.Context, userID int64, section string) (Record, error)
 	// Set stores an absolute health value (upsert) and refreshes LastUpdated.
 	Set(ctx context.Context, userID int64, section string, halfPoints int) (Record, error)
-	// AddHealth atomically adds delta half-points, capped at full health,
-	// creating the bar at full health when missing. It always refreshes
+	// AddHealth adds delta half-points, capped at full health. A missing bar
+	// is first created at the default health and the delta applied on top.
+	// It always refreshes
 	// LastUpdated, even when the cap swallows the gain: any activity resets
 	// the decay clock.
 	AddHealth(ctx context.Context, userID int64, section string, delta int) (Record, error)

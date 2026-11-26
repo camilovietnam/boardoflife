@@ -15,6 +15,9 @@ import (
 	"boardoflife/backend/internal/auth"
 )
 
+// defaultHalfPoints mirrors the healthbars.health column default (5.0 visible).
+const defaultHalfPoints = 10
+
 type barKey struct {
 	userID  int64
 	section string
@@ -42,7 +45,7 @@ func (m *memStore) tick() time.Time {
 func (m *memStore) Get(_ context.Context, userID int64, section string) (Record, error) {
 	key := barKey{userID, section}
 	if _, ok := m.bars[key]; !ok {
-		m.bars[key] = Record{HalfPoints: maxHalfPoints, LastUpdated: m.tick()}
+		m.bars[key] = Record{HalfPoints: defaultHalfPoints, LastUpdated: m.tick()}
 	}
 	return m.bars[key], nil
 }
@@ -57,7 +60,7 @@ func (m *memStore) AddHealth(_ context.Context, userID int64, section string, de
 	key := barKey{userID, section}
 	rec, ok := m.bars[key]
 	if !ok {
-		rec.HalfPoints = maxHalfPoints
+		rec.HalfPoints = defaultHalfPoints
 	}
 	rec = Record{HalfPoints: min(maxHalfPoints, rec.HalfPoints+delta), LastUpdated: m.tick()}
 	m.bars[key] = rec
@@ -131,7 +134,7 @@ func TestRequiresAuthentication(t *testing.T) {
 	}
 }
 
-func TestGetCreatesFullBarLazily(t *testing.T) {
+func TestGetCreatesDefaultBarLazily(t *testing.T) {
 	api := testAPI()
 	rec := do(t, api, "1", http.MethodGet, "/api/healthbars/books", "")
 	if rec.Code != http.StatusOK {
@@ -141,7 +144,7 @@ func TestGetCreatesFullBarLazily(t *testing.T) {
 		t.Error("missing no-store")
 	}
 	bar := decode[Healthbar](t, rec)
-	if bar.Health != 10 || bar.Max != 10 || bar.LastUpdated.IsZero() {
+	if bar.Health != 5 || bar.Max != 10 || bar.LastUpdated.IsZero() {
 		t.Fatalf("bar = %+v", bar)
 	}
 
@@ -273,9 +276,9 @@ func TestOwnershipIsolation(t *testing.T) {
 	api := testAPI()
 	put(t, api, "1", "books", "2")
 
-	// User 2 starts with their own full bar and does not see user 1's value.
-	if got := decode[Healthbar](t, do(t, api, "2", http.MethodGet, "/api/healthbars/books", "")); got.Health != 10 {
-		t.Fatalf("user 2 sees health %v, want 10", got.Health)
+	// User 2 starts with their own default bar and does not see user 1's value.
+	if got := decode[Healthbar](t, do(t, api, "2", http.MethodGet, "/api/healthbars/books", "")); got.Health != 5 {
+		t.Fatalf("user 2 sees health %v, want 5", got.Health)
 	}
 
 	// User 2 changing their bar does not affect user 1's.

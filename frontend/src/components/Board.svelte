@@ -1,6 +1,7 @@
 <script>
   import Login from './Login.svelte';
   import Books from './Books.svelte';
+  import Exercise from './Exercise.svelte';
 
   // The four columns are the same DOM elements on the login page and on the board.
   // `phase` drives their geometry:
@@ -129,6 +130,10 @@
           {#if areas[i].id === 'books'}
             <div class="panel-content scroll">
               <Books />
+            </div>
+          {:else if areas[i].id === 'exercise'}
+            <div class="panel-content scroll">
+              <Exercise />
             </div>
           {:else}
             <div class="panel-content">

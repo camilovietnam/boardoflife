@@ -66,6 +66,7 @@ backend/
   internal/
     auth/              login, logout, sessions, requireAuth/requireRole middleware
     books/             books CRUD handlers, validation, store, health rewards
+    exercise/          exercise session log: handlers, validation, store
     healthbars/        health bars: handlers, store, awards, decay job
     booksearch/        book metadata lookup (Google Books, Open Library fallback)
     ratelimit/         small in-memory per-user rate limiter
@@ -102,8 +103,10 @@ All endpoints are documented in [`backend/docs/openapi.yaml`](backend/docs/opena
 | PUT | `/api/books/{id}` | Full replace. Omitted optional fields reset to defaults |
 | DELETE | `/api/books/{id}` | 204 |
 | GET | `/api/books/lookup` | Search book metadata (`q`, `limit`) |
-| GET | `/api/healthbars/{section}` | Health 0 to 10 (steps of 0.5). Created at 10 on first read. Unknown section is 404 |
+| GET | `/api/healthbars/{section}` | Health 0 to 10 (steps of 0.5). Created at 5 on first read. Unknown section is 404 |
 | PUT | `/api/healthbars/{section}` | Set health to an absolute value, e.g. `{"health": 7.5}` |
+| GET | `/api/exercise-sessions` | Sessions of one calendar month, `?month=YYYY-MM` (required), oldest first |
+| POST | `/api/exercise-sessions` | Log a session: `{"type": "weight_training"\|"swimming", "date": "YYYY-MM-DD"}`. `date` is optional |
 
 Errors are JSON: `{"error": "message"}`, and validation errors add `"fields": {"name": "message"}`.
 
@@ -124,15 +127,26 @@ Anonymous Google Books requests were returning 429 (quota 0) when this was last 
 
 Cover images are loaded by the browser directly from the cover host (Open Library or Google).
 
+## Exercise
+
+Backend only so far (no UI yet). A session has a `type` (`weight_training` or `swimming`) and a `date`.
+
+- `date` is the calendar day the user says the session happened, in their own local time, sent by the client. It is stored as a plain `DATE` and never derived from the server timestamp, so evening sessions never land on the wrong day. If omitted it defaults to the current UTC date. It must be in `YYYY-MM-DD` format, not before 2000-01-01 and not later than UTC today + 1 day (time zones ahead of UTC).
+- Several sessions on the same day are allowed.
+- Sessions are per user. Nobody sees another user's sessions.
+- `GET /api/exercise-sessions?month=YYYY-MM` returns that calendar month's sessions ordered by date and then id, which is what a GitHub-style calendar needs. An empty month returns `"items": []`.
+- Sessions can't be edited or deleted yet. Each logged session earns health, see [Health bars](#health-bars).
+
 ## Health bars
 
-Each life area has a health bar from 0 to 10 in steps of 0.5, created at 10 on first use.
+Each life area has a health bar from 0 to 10 in steps of 0.5, new bars start at 5/10 (10 points in the database, which stores half-points: 0 to 20). A migration gives every existing user a bar for each section at 5/10 without touching bars that already exist; bars of users created later are created lazily on first use, also at 5/10. The starting value is the `healthbars.health` column default, so it lives in one place.
 
 - Books earn health: a new book +0.5, moving a book's progress forward +1, finishing a book (reaching 100%) +2 instead of +1. Lowering progress or editing only the rating or title earns nothing. Deleting earns nothing.
+- Exercise earns health: every logged session +2.0, for both types. A missing bar is created at 5 first and the gain applied on top (a first session gives 7). Every successfully created session earns it regardless of its `date`, so backfilling past days also earns health; sessions can't be deleted yet, so this can be farmed by logging many sessions. Rejected requests (400/401) earn nothing.
 - Every gain is capped at 10 and resets the bar's `last_updated`, even when the bar is already full.
 - Decay: a bar loses 0.5 for every full `HEALTH_BAR_TIMEOUT` (24h by default) without activity, down to 0. A job inside the backend process (a goroutine, no cron daemon) runs at startup and then every `HEALTH_BAR_CHECK_INTERVAL`. It advances `last_updated` by whole timeouts, not to now, so the schedule keeps its phase. Bars already at 0 are skipped.
 - After downtime the missed decay is applied all at once on the next start, so a long outage can cost several points.
-- Awarding is best-effort: if it fails, the book request still succeeds and a warning is logged.
+- Awarding is best-effort: if it fails, the book or exercise request still succeeds and a warning is logged.
 
 ## Design
 

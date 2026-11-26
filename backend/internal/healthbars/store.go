@@ -13,12 +13,19 @@ type SQLStore struct {
 
 func NewSQLStore(db *sql.DB) *SQLStore { return &SQLStore{db: db} }
 
-func (s *SQLStore) Get(ctx context.Context, userID int64, section string) (Record, error) {
-	const insert = `
-		INSERT INTO healthbars (user_id, section, health)
-		VALUES ($1, $2, $3)
+// ensureBar creates the bar when missing. It leaves out the health column on
+// purpose: the column DEFAULT is the single source of the starting value.
+func (s *SQLStore) ensureBar(ctx context.Context, userID int64, section string) error {
+	const q = `
+		INSERT INTO healthbars (user_id, section)
+		VALUES ($1, $2)
 		ON CONFLICT (user_id, section) DO NOTHING`
-	if _, err := s.db.ExecContext(ctx, insert, userID, section, maxHalfPoints); err != nil {
+	_, err := s.db.ExecContext(ctx, q, userID, section)
+	return err
+}
+
+func (s *SQLStore) Get(ctx context.Context, userID int64, section string) (Record, error) {
+	if err := s.ensureBar(ctx, userID, section); err != nil {
 		return Record{}, err
 	}
 
@@ -41,14 +48,19 @@ func (s *SQLStore) Set(ctx context.Context, userID int64, section string, halfPo
 }
 
 func (s *SQLStore) AddHealth(ctx context.Context, userID int64, section string, delta int) (Record, error) {
+	// A missing bar is first created at the default and the delta is applied
+	// on top of it, so the gain is never lost nor does it jump to full health.
+	if err := s.ensureBar(ctx, userID, section); err != nil {
+		return Record{}, err
+	}
+
 	const q = `
-		INSERT INTO healthbars (user_id, section, health)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (user_id, section)
-		DO UPDATE SET health = LEAST($4::int, healthbars.health + $5::int), last_updated = now()
+		UPDATE healthbars
+		SET health = LEAST($3::int, health + $4::int), last_updated = now()
+		WHERE user_id = $1 AND section = $2
 		RETURNING health, last_updated`
 	var r Record
-	err := s.db.QueryRowContext(ctx, q, userID, section, maxHalfPoints, maxHalfPoints, delta).
+	err := s.db.QueryRowContext(ctx, q, userID, section, maxHalfPoints, delta).
 		Scan(&r.HalfPoints, &r.LastUpdated)
 	return r, err
 }

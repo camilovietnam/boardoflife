@@ -26,9 +26,16 @@ tags:
       Health is 0 to 10 in steps of 0.5. Users only ever see and modify their
       own bars. All responses are `Cache-Control: no-store`.
 
+      **Start.** A bar that does not exist yet is created at 5.0 (10 half-points
+      in the database, the `healthbars.health` column default), either on first
+      read or on its first gain, in which case the gain is applied on top of 5.0
+      (capped at 10). A migration also creates all four bars for every user that
+      existed when it ran, leaving existing bars untouched.
+
       **Gain.** Activity raises a bar (capped at 10) and always resets
       `last_updated`, even when the cap swallows the gain. Books: creating a
       book +0.5; see `POST /api/books` and `PUT /api/books/{id}` for the rest.
+      Exercise: logging a session +2.0; see `POST /api/exercise-sessions`.
 
       **Decay.** A background job inside the backend runs at startup and then
       every `HEALTH_BAR_CHECK_INTERVAL` (default 1h). A bar above 0 loses 0.5
@@ -38,6 +45,17 @@ tags:
       loses 0.5 immediately and its next 0.5 an hour later. After backend
       downtime the missed decay is applied at once. Bars at 0 are not
       touched.
+  - name: Exercise
+    description: >-
+      The authenticated user's logged exercise sessions, for a
+      calendar-by-month view. Users only ever see their own sessions. All
+      responses are `Cache-Control: no-store`. Sessions cannot be edited or
+      deleted yet. Logging a session raises the `exercise` health bar.
+
+      A session's `date` is the calendar day the user says it happened, in
+      their own local time, as sent by the client. It is deliberately not
+      derived from `created_at`, so there are no UTC day-boundary surprises.
+      Several sessions on the same day are allowed.
 
 paths:
   /api/health:
@@ -542,8 +560,8 @@ paths:
       tags: [Healthbars]
       summary: Get a health bar
       description: >-
-        The bar is created on first read with full health (10) and
-        `last_updated` set to now.
+        The bar is created on first read at 5.0 (the default starting
+        health) with `last_updated` set to now.
       operationId: getHealthbar
       security:
         - session: []
@@ -626,6 +644,121 @@ paths:
                 $ref: "#/components/schemas/Error"
         "404":
           description: Unknown section.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: Request body too large.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/exercise-sessions:
+    get:
+      tags: [Exercise]
+      summary: List the user's exercise sessions of one month
+      description: >-
+        All sessions whose `date` falls inside the given calendar month
+        (first day inclusive, first day of the next month exclusive), ordered
+        by `date` ascending, then `id` ascending. A month without sessions
+        returns an empty `items` array.
+      operationId: listExerciseSessions
+      security:
+        - session: []
+      parameters:
+        - name: month
+          in: query
+          required: true
+          description: Calendar month, `YYYY-MM`, from 2000-01 to 2100-12.
+          schema:
+            type: string
+            pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+            example: "2026-03"
+      responses:
+        "200":
+          description: The month's sessions.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExerciseSessionList"
+        "400":
+          description: Missing or invalid `month`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "401":
+          description: Missing, unknown or expired session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    post:
+      tags: [Exercise]
+      summary: Log an exercise session
+      description: >-
+        `date` is the calendar day of the session in the user's local time.
+        When omitted, the current UTC date is used. It must be a real date in
+        strict `YYYY-MM-DD` format, not before 2000-01-01 and not later than
+        the current UTC date plus one day (to allow for time zones ahead of
+        UTC). Request bodies are limited to 1 KiB.
+
+
+        Health side effect: every successfully created session adds 2.0 (4
+        half-points) to the user's `exercise` health bar (capped at 10) and
+        resets its `last_updated`, regardless of the session `date` (past days
+        award too). A missing bar is created at 5.0 first. Awarding is
+        best-effort: if it fails, the session is still created and the normal
+        response is returned. Rejected requests (400, 401, 413) award nothing.
+      operationId: createExerciseSession
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExerciseSessionInput"
+      responses:
+        "201":
+          description: Created.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExerciseSession"
+        "400":
+          description: Malformed JSON, unknown fields, or invalid `type` or `date`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "401":
+          description: Missing, unknown or expired session.
           content:
             application/json:
               schema:
@@ -918,3 +1051,51 @@ components:
           maximum: 10
           multipleOf: 0.5
           example: 7.5
+    ExerciseType:
+      type: string
+      enum: [weight_training, swimming]
+    ExerciseSession:
+      type: object
+      required: [id, type, date, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 7
+        type:
+          $ref: "#/components/schemas/ExerciseType"
+        date:
+          type: string
+          format: date
+          description: Calendar day of the session in the user's local time.
+          example: "2026-03-10"
+        created_at:
+          type: string
+          format: date-time
+          description: When the server stored the session. Not used for the calendar.
+    ExerciseSessionInput:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type:
+          $ref: "#/components/schemas/ExerciseType"
+        date:
+          type: string
+          format: date
+          nullable: true
+          description: >-
+            Strict `YYYY-MM-DD`, from 2000-01-01 to the current UTC date plus
+            one day. Defaults to the current UTC date.
+          example: "2026-03-10"
+    ExerciseSessionList:
+      type: object
+      required: [month, items]
+      properties:
+        month:
+          type: string
+          example: "2026-03"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExerciseSession"

@@ -26,13 +26,20 @@ func TestAwardAddsAndCapsAtFullHealth(t *testing.T) {
 	}
 }
 
-func TestAwardCreatesMissingBarAtFullHealth(t *testing.T) {
-	st := newMemStore()
-	if err := NewService(st).Award(context.Background(), 1, "books", 1); err != nil {
-		t.Fatal(err)
-	}
-	if got := st.bars[barKey{1, "books"}].HalfPoints; got != maxHalfPoints {
-		t.Fatalf("health = %d, want %d", got, maxHalfPoints)
+func TestAwardOnMissingBarStartsAtDefaultThenAppliesGain(t *testing.T) {
+	for _, tc := range []struct{ gain, want int }{
+		{1, 11},
+		{4, 14}, // not 4 (gain alone) and not 20 (full health)
+		{10, maxHalfPoints},
+		{100, maxHalfPoints}, // capped
+	} {
+		st := newMemStore()
+		if err := NewService(st).Award(context.Background(), 1, "exercise", tc.gain); err != nil {
+			t.Fatal(err)
+		}
+		if got := st.bars[barKey{1, "exercise"}].HalfPoints; got != tc.want {
+			t.Errorf("gain %d on missing bar: health = %d, want %d", tc.gain, got, tc.want)
+		}
 	}
 }
 

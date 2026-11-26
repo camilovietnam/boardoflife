@@ -15,6 +15,7 @@ import (
 	"boardoflife/backend/internal/auth"
 	"boardoflife/backend/internal/books"
 	"boardoflife/backend/internal/booksearch"
+	"boardoflife/backend/internal/exercise"
 	"boardoflife/backend/internal/healthbars"
 	"boardoflife/backend/internal/httpx"
 	"boardoflife/backend/internal/ratelimit"
@@ -61,6 +62,7 @@ func run() error {
 	go purgeExpiredSessions(ctx, authSvc)
 
 	healthStore := healthbars.NewSQLStore(db)
+	healthSvc := healthbars.NewService(healthStore)
 	go healthbars.RunDecay(ctx, healthStore, cfg.HealthBarCheckInterval, cfg.HealthBarTimeout)
 	slog.Info("health bar decay enabled", "timeout", cfg.HealthBarTimeout, "check_interval", cfg.HealthBarCheckInterval)
 
@@ -70,13 +72,15 @@ func run() error {
 		booksearch.NewOpenLibrary(httpClient, booksearch.OpenLibraryURL),
 	)
 	limiter := ratelimit.New[int64](lookupsPerMinute, time.Minute)
-	booksHandler := books.NewHandler(books.NewSQLStore(db), authSvc.RequireAuth, searcher, limiter, healthbars.NewService(healthStore))
+	booksHandler := books.NewHandler(books.NewSQLStore(db), authSvc.RequireAuth, searcher, limiter, healthSvc)
 
 	healthbarsHandler := healthbars.NewHandler(healthStore, authSvc.RequireAuth)
 
+	exerciseHandler := exercise.NewHandler(exercise.NewSQLStore(db), healthSvc, authSvc.RequireAuth)
+
 	srv := &http.Server{
 		Addr:              ":8080",
-		Handler:           newRouter(auth.NewHandler(authSvc, cfg.CookieSecure), booksHandler, healthbarsHandler),
+		Handler:           newRouter(auth.NewHandler(authSvc, cfg.CookieSecure), booksHandler, healthbarsHandler, exerciseHandler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -93,7 +97,7 @@ func run() error {
 	return nil
 }
 
-func newRouter(authHandler *auth.Handler, booksHandler *books.Handler, healthbarsHandler *healthbars.Handler) http.Handler {
+func newRouter(authHandler *auth.Handler, booksHandler *books.Handler, healthbarsHandler *healthbars.Handler, exerciseHandler *exercise.Handler) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer, accessLog)
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
@@ -108,6 +112,7 @@ func newRouter(authHandler *auth.Handler, booksHandler *books.Handler, healthbar
 		authHandler.Routes(r)
 		booksHandler.Routes(r)
 		healthbarsHandler.Routes(r)
+		exerciseHandler.Routes(r)
 	})
 	return r
 }
