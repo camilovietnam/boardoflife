@@ -46,6 +46,8 @@ After changing code, run `docker compose up -d --build` again. The frontend is a
 | `DATABASE_URL` | compose, backend | Postgres connection string |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | compose, backend | First admin user, created only if no users exist |
 | `COOKIE_SECURE` | compose, backend | Set `true` to mark the session cookie `Secure` (needed behind HTTPS). Defaults to `false` |
+| `HEALTH_BAR_TIMEOUT` | compose, backend | Inactivity after which a health bar loses 0.5 (Go duration, e.g. `24h`, `90m`). Defaults to `24h` |
+| `HEALTH_BAR_CHECK_INTERVAL` | compose, backend | How often the decay job runs (Go duration). Defaults to `1h` |
 | `GOOGLE_BOOKS_API_KEY` | `.env`, optional | Enables authenticated Google Books lookups. See below |
 
 Copy `.env.skel` to `.env` to set the optional key. `.env` is git-ignored and must never be committed.
@@ -63,7 +65,8 @@ backend/
   docs/openapi.yaml    OpenAPI documentation for every /api endpoint
   internal/
     auth/              login, logout, sessions, requireAuth/requireRole middleware
-    books/             books CRUD handlers, validation, store
+    books/             books CRUD handlers, validation, store, health rewards
+    healthbars/        health bars: handlers, store, awards, decay job
     booksearch/        book metadata lookup (Google Books, Open Library fallback)
     ratelimit/         small in-memory per-user rate limiter
     httpx/             JSON helpers and error responses
@@ -120,6 +123,16 @@ Books have a status (`to_read`, `reading`, `finished`), a progress percentage (0
 Anonymous Google Books requests were returning 429 (quota 0) when this was last tested, so lookups were being served by Open Library. Open Library needs no key but returns no descriptions. For descriptions, create a free Google Books API key and set `GOOGLE_BOOKS_API_KEY` in `.env`. That path has not been tested against the real Google API.
 
 Cover images are loaded by the browser directly from the cover host (Open Library or Google).
+
+## Health bars
+
+Each life area has a health bar from 0 to 10 in steps of 0.5, created at 10 on first use.
+
+- Books earn health: a new book +0.5, moving a book's progress forward +1, finishing a book (reaching 100%) +2 instead of +1. Lowering progress or editing only the rating or title earns nothing. Deleting earns nothing.
+- Every gain is capped at 10 and resets the bar's `last_updated`, even when the bar is already full.
+- Decay: a bar loses 0.5 for every full `HEALTH_BAR_TIMEOUT` (24h by default) without activity, down to 0. A job inside the backend process (a goroutine, no cron daemon) runs at startup and then every `HEALTH_BAR_CHECK_INTERVAL`. It advances `last_updated` by whole timeouts, not to now, so the schedule keeps its phase. Bars already at 0 are skipped.
+- After downtime the missed decay is applied all at once on the next start, so a long outage can cost several points.
+- Awarding is best-effort: if it fails, the book request still succeeds and a warning is logged.
 
 ## Design
 

@@ -22,6 +22,10 @@ services:
       COOKIE_SECURE: "false"
       # Optional; empty means anonymous Google Books requests.
       GOOGLE_BOOKS_API_KEY: ${GOOGLE_BOOKS_API_KEY:-}
+      # Health bar decay: one point lost per TIMEOUT of inactivity, checked
+      # every CHECK_INTERVAL. Go durations, e.g. 24h, 90m.
+      HEALTH_BAR_TIMEOUT: ${HEALTH_BAR_TIMEOUT:-24h}
+      HEALTH_BAR_CHECK_INTERVAL: ${HEALTH_BAR_CHECK_INTERVAL:-1h}
     depends_on:
       db:
         condition: service_healthy

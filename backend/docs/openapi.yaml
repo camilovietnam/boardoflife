@@ -26,6 +26,19 @@ tags:
       Health is 0 to 10 in steps of 0.5. Users only ever see and modify their
       own bars. All responses are `Cache-Control: no-store`.
 
+      **Gain.** Activity raises a bar (capped at 10) and always resets
+      `last_updated`, even when the cap swallows the gain. Books: creating a
+      book +0.5; see `POST /api/books` and `PUT /api/books/{id}` for the rest.
+
+      **Decay.** A background job inside the backend runs at startup and then
+      every `HEALTH_BAR_CHECK_INTERVAL` (default 1h). A bar above 0 loses 0.5
+      for every full `HEALTH_BAR_TIMEOUT` (default 24h) elapsed since
+      `last_updated`, never going below 0, and `last_updated` advances by
+      exactly that many timeouts (not to "now"), so a bar untouched for 47h
+      loses 0.5 immediately and its next 0.5 an hour later. After backend
+      downtime the missed decay is applied at once. Bars at 0 are not
+      touched.
+
 paths:
   /api/health:
     get:
@@ -234,6 +247,12 @@ paths:
         Normalization: `name` and `author` are trimmed; `progress` defaults to
         0, is forced to 0 for `to_read` and to 100 for `finished`. Request
         bodies are limited to 8 KiB.
+
+
+        Health side effect: a successful create adds 0.5 to the user's
+        `books` health bar (capped at 10) and resets its `last_updated`.
+        Awarding is best-effort: if it fails, the book is still created and
+        the normal response is returned. Rejected requests award nothing.
       operationId: createBook
       security:
         - session: []
@@ -411,6 +430,24 @@ paths:
         Full replacement of the writable fields (same normalization as
         create); refreshes `updated_at`. Omitted `progress` or `rating` reset
         to 0 / null.
+
+
+        Health side effect on the user's `books` health bar (capped at 10),
+        comparing the stored progress before the update with the new
+        normalized progress (after the `to_read` / `finished` forcing):
+
+        * new progress is 100 and the previous was below 100 (finishing):
+        +2.0. This replaces the +1.0 below; they do not add up.
+
+        * otherwise, new progress greater than the previous: +1.0.
+
+        * otherwise (same or lower progress, or only the name, rating, etc.
+        changed): nothing, not even `last_updated` is touched.
+
+
+        A gain also resets the bar's `last_updated`. Awarding is best-effort:
+        if it fails, the update still succeeds. Failed requests (400, 404,
+        413) award nothing.
       operationId: replaceBook
       security:
         - session: []
@@ -548,7 +585,8 @@ paths:
       summary: Set a health bar
       description: >-
         Sets health to the given absolute value (creating the bar if needed)
-        and sets `last_updated` to now. Request bodies are limited to 1 KiB.
+        and sets `last_updated` to now, which restarts the decay clock.
+        Request bodies are limited to 1 KiB.
       operationId: setHealthbar
       security:
         - session: []
@@ -865,7 +903,10 @@ components:
         last_updated:
           type: string
           format: date-time
-          description: When health was last changed (or the bar was created).
+          description: >-
+            When health was last changed by a set, a gain or the bar's
+            creation. The decay job measures inactivity from here and advances
+            it by whole timeouts when it removes health.
     HealthbarInput:
       type: object
       additionalProperties: false

@@ -32,17 +32,23 @@ func (s *SQLStore) Get(ctx context.Context, userID, id int64) (Book, error) {
 	return scanBook(s.db.QueryRowContext(ctx, q, id, userID))
 }
 
-func (s *SQLStore) Update(ctx context.Context, userID, id int64, d Draft) (Book, error) {
+func (s *SQLStore) Update(ctx context.Context, userID, id int64, d Draft) (Book, int, error) {
+	// The subselect locks the row and reads its progress before the write, so
+	// the previous value cannot be changed by a concurrent request in between.
 	const q = `
 		UPDATE books
 		SET name = $3, author = $4, status = $5, progress = $6, rating = $7,
 		    cover_url = $8, description = $9, external_id = $10, updated_at = now()
+		FROM (SELECT progress AS previous_progress FROM books
+		      WHERE id = $1 AND user_id = $2 FOR UPDATE) AS before
 		WHERE id = $1 AND user_id = $2
-		RETURNING ` + bookColumns
+		RETURNING ` + bookColumns + `, before.previous_progress`
 
-	return scanBook(s.db.QueryRowContext(ctx, q,
+	var previous int
+	book, err := scanBook(s.db.QueryRowContext(ctx, q,
 		id, userID, d.Name, d.Author, d.Status, d.Progress, halfStars(d.Rating),
-		nullString(d.CoverURL), nullString(d.Description), nullString(d.ExternalID)))
+		nullString(d.CoverURL), nullString(d.Description), nullString(d.ExternalID)), &previous)
+	return book, previous, err
 }
 
 func (s *SQLStore) Delete(ctx context.Context, userID, id int64) error {
@@ -133,14 +139,16 @@ var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 type rowScanner interface{ Scan(dest ...any) error }
 
-func scanBook(row rowScanner) (Book, error) {
+// scanBook reads a row of bookColumns; extra receives any trailing columns.
+func scanBook(row rowScanner, extra ...any) (Book, error) {
 	var (
 		b                              Book
 		rating                         sql.NullInt16
 		cover, description, externalID sql.NullString
 	)
-	err := row.Scan(&b.ID, &b.Name, &b.Author, &b.Status, &b.Progress, &rating,
-		&cover, &description, &externalID, &b.CreatedAt, &b.UpdatedAt)
+	dest := append([]any{&b.ID, &b.Name, &b.Author, &b.Status, &b.Progress, &rating,
+		&cover, &description, &externalID, &b.CreatedAt, &b.UpdatedAt}, extra...)
+	err := row.Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Book{}, ErrNotFound
 	}

@@ -53,6 +53,28 @@ func (m *memStore) Set(_ context.Context, userID int64, section string, halfPoin
 	return rec, nil
 }
 
+func (m *memStore) AddHealth(_ context.Context, userID int64, section string, delta int) (Record, error) {
+	key := barKey{userID, section}
+	rec, ok := m.bars[key]
+	if !ok {
+		rec.HalfPoints = maxHalfPoints
+	}
+	rec = Record{HalfPoints: min(maxHalfPoints, rec.HalfPoints+delta), LastUpdated: m.tick()}
+	m.bars[key] = rec
+	return rec, nil
+}
+
+func (m *memStore) Decay(_ context.Context, now time.Time, timeout time.Duration) (int, error) {
+	affected := 0
+	for key, rec := range m.bars {
+		if next, changed := Decayed(rec, now, timeout); changed {
+			m.bars[key] = next
+			affected++
+		}
+	}
+	return affected, nil
+}
+
 // testAPI wires the real handler to a fake authentication middleware that
 // trusts the X-Test-User header (a user id); no header means anonymous.
 func testAPI() http.Handler {

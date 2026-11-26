@@ -50,13 +50,15 @@ type Handler struct {
 	requireAuth func(http.Handler) http.Handler
 	searcher    Searcher
 	limiter     Limiter
+	health      HealthAwarder
 }
 
 // NewHandler builds the HTTP handlers. requireAuth must reject anonymous
 // requests and put the user in the context (auth.Service.RequireAuth).
-// searcher backs GET /books/lookup and limiter caps how often a user may call it.
-func NewHandler(store Store, requireAuth func(http.Handler) http.Handler, searcher Searcher, limiter Limiter) *Handler {
-	return &Handler{store: store, requireAuth: requireAuth, searcher: searcher, limiter: limiter}
+// searcher backs GET /books/lookup and limiter caps how often a user may call
+// it. health is rewarded when books are created or moved forward.
+func NewHandler(store Store, requireAuth func(http.Handler) http.Handler, searcher Searcher, limiter Limiter, health HealthAwarder) *Handler {
+	return &Handler{store: store, requireAuth: requireAuth, searcher: searcher, limiter: limiter, health: health}
 }
 
 // Routes registers the /books endpoints on r, which is expected to be
@@ -152,6 +154,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		serverError(w, "create book", err)
 		return
 	}
+	h.award(r.Context(), user.ID, rewardNewBook)
 	w.Header().Set("Location", fmt.Sprintf("/api/books/%d", book.ID))
 	httpx.WriteJSON(w, http.StatusCreated, book)
 }
@@ -176,7 +179,10 @@ func (h *Handler) replace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	book, err := h.store.Update(r.Context(), user.ID, id, draft)
+	book, previousProgress, err := h.store.Update(r.Context(), user.ID, id, draft)
+	if err == nil {
+		h.award(r.Context(), user.ID, progressReward(previousProgress, book.Progress))
+	}
 	respond(w, http.StatusOK, book, err, "update book")
 }
 

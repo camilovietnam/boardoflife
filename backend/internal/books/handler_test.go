@@ -64,16 +64,17 @@ func (m *memStore) Get(_ context.Context, userID, id int64) (Book, error) {
 	return b, nil
 }
 
-func (m *memStore) Update(_ context.Context, userID, id int64, d Draft) (Book, error) {
+func (m *memStore) Update(_ context.Context, userID, id int64, d Draft) (Book, int, error) {
 	b, ok := m.owned(userID, id)
 	if !ok {
-		return Book{}, ErrNotFound
+		return Book{}, 0, ErrNotFound
 	}
+	previous := b.Progress
 	b.Name, b.Author, b.Status, b.Progress, b.Rating = d.Name, d.Author, d.Status, d.Progress, d.Rating
 	b.CoverURL, b.Description, b.ExternalID = d.CoverURL, d.Description, d.ExternalID
 	b.UpdatedAt = m.tick()
 	m.books[id] = b
-	return b, nil
+	return b, previous, nil
 }
 
 func (m *memStore) Delete(_ context.Context, userID, id int64) error {
@@ -143,7 +144,32 @@ type allowAll struct{}
 
 func (allowAll) Allow(int64) (bool, time.Duration) { return true, 0 }
 
+// award is one recorded HealthAwarder call.
+type award struct {
+	userID     int64
+	section    string
+	halfPoints int
+}
+
+// fakeHealth records awards; with err set it fails every call.
+type fakeHealth struct {
+	awards []award
+	err    error
+}
+
+func (f *fakeHealth) Award(_ context.Context, userID int64, section string, halfPoints int) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.awards = append(f.awards, award{userID, section, halfPoints})
+	return nil
+}
+
 func testAPIWith(searcher Searcher, limiter Limiter) http.Handler {
+	return testAPIWithHealth(searcher, limiter, &fakeHealth{})
+}
+
+func testAPIWithHealth(searcher Searcher, limiter Limiter, health HealthAwarder) http.Handler {
 	fakeAuth := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			id, err := strconv.ParseInt(r.Header.Get("X-Test-User"), 10, 64)
@@ -155,7 +181,7 @@ func testAPIWith(searcher Searcher, limiter Limiter) http.Handler {
 		})
 	}
 	r := chi.NewRouter()
-	r.Route("/api", NewHandler(newMemStore(), fakeAuth, searcher, limiter).Routes)
+	r.Route("/api", NewHandler(newMemStore(), fakeAuth, searcher, limiter, health).Routes)
 	return r
 }
 

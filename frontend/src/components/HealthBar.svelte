@@ -6,6 +6,8 @@
   // 20 half-point segments; the fill is masked into segments by a gap overlay.
   let { section, label = 'Health' } = $props();
 
+  const POP_MS = 1700;
+
   const SEGMENTS = 20;
 
   let status = $state('loading'); // 'loading' | 'ready' | 'error'
@@ -15,6 +17,10 @@
   let trail = $state(0); // lagging "damage" layer
   let controller;
   let seq = 0;
+  let announcement = $state(''); // polite live text; only set by refresh(), never on first load
+  let pulse = $state(0); // bump to replay the flash overlay
+  let gain = $state(null); // { amount, id } floating popup (aria-hidden)
+  let popTimer;
 
   const state = $derived(health <= 3 ? 'critical' : health <= 6 ? 'weakened' : 'healthy');
   const WORD = { healthy: 'Healthy', weakened: 'Weakened', critical: 'Critical' };
@@ -23,6 +29,42 @@
   const fmt = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
   const valuetext = $derived(`${label} health: ${fmt(health)} out of ${fmt(max)}, ${word.toLowerCase()}`);
   const gap = $derived(`${100 / SEGMENTS}%`);
+
+  // Silent re-read after a book write: no skeleton, no entrance replay, errors ignored.
+  // A newer call aborts an older one, so the delta of rapid changes accumulates in the popup.
+  export async function refresh() {
+    if (status !== 'ready') {
+      if (status === 'error') return; // nothing on screen to update; the user can retry
+      return load();
+    }
+    const mine = ++seq;
+    controller?.abort();
+    controller = new AbortController();
+    try {
+      const res = await getHealthbar(section, { signal: controller.signal });
+      if (mine !== seq) return;
+      const v = Number(res?.health);
+      const m = Number(res?.max);
+      if (!Number.isFinite(v) || !Number.isFinite(m) || m <= 0) return;
+      const next = Math.min(m, Math.max(0, v));
+      const delta = next - health;
+      max = m;
+      health = next;
+      if (delta === 0) return;
+      const word = delta > 0 ? 'increased' : 'decreased';
+      announcement = `${label} health ${word} by ${fmt(Math.abs(delta))}, now ${fmt(next)} out of ${fmt(m)}.`;
+      if (delta > 0) reward(delta);
+    } catch {
+      // keep the old value; never disturb the book flow
+    }
+  }
+
+  function reward(delta) {
+    pulse += 1;
+    gain = { amount: (gain?.amount ?? 0) + delta, id: pulse };
+    clearTimeout(popTimer);
+    popTimer = setTimeout(() => (gain = null), POP_MS);
+  }
 
   async function load() {
     const mine = ++seq;
@@ -65,6 +107,7 @@
   onDestroy(() => {
     seq += 1;
     controller?.abort();
+    clearTimeout(popTimer);
   });
 </script>
 
@@ -104,6 +147,9 @@
         >
           <span class="trail" style="width: {pct(trail)}%"></span>
           <span class="fill" style="width: {pct(shown)}%"></span>
+          {#key pulse}
+            {#if pulse > 0}<span class="flash" aria-hidden="true"></span>{/if}
+          {/key}
           <span class="cuts" aria-hidden="true"></span>
         </div>
       {:else}
@@ -112,6 +158,12 @@
       {/if}
     </div>
   {/if}
+  {#if gain}
+    {#key gain.id}
+      <span class="pop" aria-hidden="true">+{fmt(gain.amount)} HP</span>
+    {/key}
+  {/if}
+  <p class="sr-only" role="status" aria-live="polite">{announcement}</p>
 </div>
 
 <style>
@@ -120,6 +172,7 @@
     --bar: #4cc27a; /* fill on the dark track, >= 3:1 */
     --well: #1d1d2e;
     --texture: none;
+    position: relative;
     margin: 0.2rem 0 0.1rem;
     max-width: 30rem;
     min-height: 4.6rem; /* reserve space: loading / ready / error never shift the list */
@@ -182,6 +235,12 @@
   [data-state='critical'] .fill::after { display: none; }
   @keyframes alarm { 50% { box-shadow: 4px 4px 0 var(--space-indigo), inset 0 0 0 2px #fff, inset 0 0 0 3px #a4161a; } }
 
+  /* Reward: a bright sweep over the segments, and a floating "+N HP" chip. */
+  .flash { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(100deg, transparent 0 20%, rgba(255, 255, 255, 0.95) 50%, transparent 80% 100%), rgba(255, 255, 255, 0.35); transform: translateX(-100%); animation: flash 650ms cubic-bezier(0.3, 0.7, 0.2, 1) forwards; }
+  @keyframes flash { 0% { transform: translateX(-100%); opacity: 1; } 70% { opacity: 1; } 100% { transform: translateX(100%); opacity: 0; } }
+  .pop { position: absolute; z-index: 2; right: 0.6rem; top: 0.2rem; padding: 0.1rem 0.5rem; font-size: 0.85rem; font-weight: 700; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; color: #14532d; background: #fff; border: 2px solid #14532d; box-shadow: 3px 3px 0 var(--space-indigo); pointer-events: none; animation: rise 1.7s cubic-bezier(0.2, 0.8, 0.2, 1) forwards; }
+  @keyframes rise { 0% { opacity: 0; transform: translateY(8px) scale(0.85); } 15% { opacity: 1; transform: translateY(-6px) scale(1.08); } 30% { transform: translateY(-10px) scale(1); } 75% { opacity: 1; } 100% { opacity: 0; transform: translateY(-34px); } }
+
   .skeleton .track { background: #e6e2ec; }
   .skeleton .cuts { background: repeating-linear-gradient(90deg, transparent 0 calc(var(--seg) - 3px), #fff calc(var(--seg) - 3px) var(--seg)); }
   .skeleton { animation: plate 480ms ease backwards, breathe 1.4s ease-in-out infinite; }
@@ -202,5 +261,6 @@
     .frame, .skeleton, [data-state='critical'] .frame { animation: none; }
     .fill, .trail { transition: none; }
     .fill::after { display: none; }
+    .flash, .pop { display: none; }
   }
 </style>

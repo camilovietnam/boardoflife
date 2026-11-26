@@ -91,7 +91,9 @@ type Page struct {
 type Store interface {
 	Create(ctx context.Context, userID int64, d Draft) (Book, error)
 	Get(ctx context.Context, userID, id int64) (Book, error)
-	Update(ctx context.Context, userID, id int64, d Draft) (Book, error)
+	// Update replaces the book and also returns the progress it had just
+	// before, read atomically with the write.
+	Update(ctx context.Context, userID, id int64, d Draft) (updated Book, previousProgress int, err error)
 	Delete(ctx context.Context, userID, id int64) error
 	List(ctx context.Context, userID int64, q ListQuery) (Page, error)
 }

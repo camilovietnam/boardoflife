@@ -60,15 +60,19 @@ func run() error {
 	bootstrapAdmin(ctx, authSvc, cfg)
 	go purgeExpiredSessions(ctx, authSvc)
 
+	healthStore := healthbars.NewSQLStore(db)
+	go healthbars.RunDecay(ctx, healthStore, cfg.HealthBarCheckInterval, cfg.HealthBarTimeout)
+	slog.Info("health bar decay enabled", "timeout", cfg.HealthBarTimeout, "check_interval", cfg.HealthBarCheckInterval)
+
 	httpClient := booksearch.NewHTTPClient()
 	searcher := booksearch.NewService(
 		booksearch.NewGoogle(httpClient, booksearch.GoogleBooksURL, cfg.GoogleBooksAPIKey),
 		booksearch.NewOpenLibrary(httpClient, booksearch.OpenLibraryURL),
 	)
 	limiter := ratelimit.New[int64](lookupsPerMinute, time.Minute)
-	booksHandler := books.NewHandler(books.NewSQLStore(db), authSvc.RequireAuth, searcher, limiter)
+	booksHandler := books.NewHandler(books.NewSQLStore(db), authSvc.RequireAuth, searcher, limiter, healthbars.NewService(healthStore))
 
-	healthbarsHandler := healthbars.NewHandler(healthbars.NewSQLStore(db), authSvc.RequireAuth)
+	healthbarsHandler := healthbars.NewHandler(healthStore, authSvc.RequireAuth)
 
 	srv := &http.Server{
 		Addr:              ":8080",

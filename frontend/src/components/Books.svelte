@@ -37,6 +37,7 @@
   let busyId = $state(null);
   let aboutOpen = $state({}); // book id -> description disclosure expanded
   let addBtn;
+  let healthbar;
   let trigger = null;
   let seq = 0;
   let debounce;
@@ -114,6 +115,7 @@
 
   async function saved(book) {
     announcement = `Saved “${book.name}”.`;
+    healthbar?.refresh(); // the server already applied the health change
     if (book.status !== tab) {
       tab = book.status;
       page = 1;
@@ -135,6 +137,7 @@
     if (next.status === 'finished') next.progress = 100;
     try {
       await updateBook(book.id, next);
+      healthbar?.refresh();
       announcement = `Updated “${book.name}”.`;
       await load({ reveal: false });
     } catch {
@@ -182,7 +185,7 @@
     <div>
       <p class="eyebrow">Reading journal</p>
       <h1 id="books-title">Books</h1>
-      <HealthBar section="books" label="Books" />
+      <HealthBar bind:this={healthbar} section="books" label="Books" />
     </div>
     <button type="button" class="add" bind:this={addBtn} onclick={(e) => openForm(null, e)}>
       {@render icon('plus')} Add book
