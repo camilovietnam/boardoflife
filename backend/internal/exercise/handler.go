@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"boardoflife/backend/internal/auth"
+	"boardoflife/backend/internal/calendar"
 	"boardoflife/backend/internal/httpx"
 )
 
@@ -76,7 +77,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 
 	month := r.URL.Query().Get("month")
-	from, to, problem := parseMonth(month)
+	from, to, problem := calendar.ParseMonth(month)
 	if problem != "" {
 		httpx.WriteValidationError(w, FieldErrors{"month": problem})
 		return

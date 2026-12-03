@@ -80,3 +80,57 @@ func TestAwardRejectsBadInput(t *testing.T) {
 		}
 	}
 }
+
+func TestAdjustNegativeClampsAtZeroAndKeepsLastUpdated(t *testing.T) {
+	st := newMemStore()
+	ctx := context.Background()
+	st.bars[barKey{1, "mindfulness"}] = Record{HalfPoints: 3, LastUpdated: t0}
+	svc := NewService(st)
+
+	if err := svc.Adjust(ctx, 1, "mindfulness", -2); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.bars[barKey{1, "mindfulness"}]; got.HalfPoints != 1 || !got.LastUpdated.Equal(t0) {
+		t.Fatalf("bar = %+v, want 1 half-point and untouched last_updated", got)
+	}
+	if err := svc.Adjust(ctx, 1, "mindfulness", -2); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.bars[barKey{1, "mindfulness"}]; got.HalfPoints != 0 || !got.LastUpdated.Equal(t0) {
+		t.Fatalf("bar = %+v, want clamped at 0 and untouched last_updated", got)
+	}
+}
+
+func TestAdjustPositiveResetsLastUpdated(t *testing.T) {
+	st := newMemStore()
+	stale := st.clock.Add(-time.Hour)
+	st.bars[barKey{1, "mindfulness"}] = Record{HalfPoints: 5, LastUpdated: stale}
+	if err := NewService(st).Adjust(context.Background(), 1, "mindfulness", 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.bars[barKey{1, "mindfulness"}]; got.HalfPoints != 7 || !got.LastUpdated.After(stale) {
+		t.Fatalf("bar = %+v", got)
+	}
+}
+
+func TestAdjustOnMissingBarStartsAtDefaultThenAppliesDelta(t *testing.T) {
+	for _, tc := range []struct{ delta, want int }{{2, 12}, {-2, 8}, {-100, 0}, {100, maxHalfPoints}} {
+		st := newMemStore()
+		if err := NewService(st).Adjust(context.Background(), 1, "mindfulness", tc.delta); err != nil {
+			t.Fatal(err)
+		}
+		if got := st.bars[barKey{1, "mindfulness"}].HalfPoints; got != tc.want {
+			t.Errorf("delta %d on missing bar: health = %d, want %d", tc.delta, got, tc.want)
+		}
+	}
+}
+
+func TestAdjustRejectsBadInput(t *testing.T) {
+	svc := NewService(newMemStore())
+	if err := svc.Adjust(context.Background(), 1, "nonsense", 1); err == nil {
+		t.Error("unknown section accepted")
+	}
+	if err := svc.Adjust(context.Background(), 1, "books", 0); err == nil {
+		t.Error("zero delta accepted")
+	}
+}

@@ -62,7 +62,13 @@ func (m *memStore) AddHealth(_ context.Context, userID int64, section string, de
 	if !ok {
 		rec.HalfPoints = defaultHalfPoints
 	}
-	rec = Record{HalfPoints: min(maxHalfPoints, rec.HalfPoints+delta), LastUpdated: m.tick()}
+	if !ok {
+		rec.LastUpdated = m.tick() // a missing bar is created now
+	}
+	rec.HalfPoints = max(0, min(maxHalfPoints, rec.HalfPoints+delta))
+	if delta > 0 {
+		rec.LastUpdated = m.tick()
+	}
 	m.bars[key] = rec
 	return rec, nil
 }

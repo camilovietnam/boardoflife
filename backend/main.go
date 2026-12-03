@@ -18,6 +18,7 @@ import (
 	"boardoflife/backend/internal/exercise"
 	"boardoflife/backend/internal/healthbars"
 	"boardoflife/backend/internal/httpx"
+	"boardoflife/backend/internal/mindfulness"
 	"boardoflife/backend/internal/ratelimit"
 )
 
@@ -78,9 +79,11 @@ func run() error {
 
 	exerciseHandler := exercise.NewHandler(exercise.NewSQLStore(db), healthSvc, authSvc.RequireAuth)
 
+	mindfulnessHandler := mindfulness.NewHandler(mindfulness.NewSQLStore(db), healthSvc, authSvc.RequireAuth)
+
 	srv := &http.Server{
 		Addr:              ":8080",
-		Handler:           newRouter(auth.NewHandler(authSvc, cfg.CookieSecure), booksHandler, healthbarsHandler, exerciseHandler),
+		Handler:           newRouter(auth.NewHandler(authSvc, cfg.CookieSecure), booksHandler, healthbarsHandler, exerciseHandler, mindfulnessHandler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -97,7 +100,7 @@ func run() error {
 	return nil
 }
 
-func newRouter(authHandler *auth.Handler, booksHandler *books.Handler, healthbarsHandler *healthbars.Handler, exerciseHandler *exercise.Handler) http.Handler {
+func newRouter(authHandler *auth.Handler, booksHandler *books.Handler, healthbarsHandler *healthbars.Handler, exerciseHandler *exercise.Handler, mindfulnessHandler *mindfulness.Handler) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer, accessLog)
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
@@ -113,6 +116,7 @@ func newRouter(authHandler *auth.Handler, booksHandler *books.Handler, healthbar
 		booksHandler.Routes(r)
 		healthbarsHandler.Routes(r)
 		exerciseHandler.Routes(r)
+		mindfulnessHandler.Routes(r)
 	})
 	return r
 }

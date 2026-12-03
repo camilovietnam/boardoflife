@@ -2,6 +2,7 @@
   import Login from './Login.svelte';
   import Books from './Books.svelte';
   import Exercise from './Exercise.svelte';
+  import Mindfulness from './Mindfulness.svelte';
 
   // The four columns are the same DOM elements on the login page and on the board.
   // `phase` drives their geometry:
@@ -134,6 +135,10 @@
           {:else if areas[i].id === 'exercise'}
             <div class="panel-content scroll">
               <Exercise />
+            </div>
+          {:else if areas[i].id === 'mindfulness'}
+            <div class="panel-content scroll">
+              <Mindfulness />
             </div>
           {:else}
             <div class="panel-content">

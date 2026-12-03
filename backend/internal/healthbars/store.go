@@ -56,7 +56,8 @@ func (s *SQLStore) AddHealth(ctx context.Context, userID int64, section string, 
 
 	const q = `
 		UPDATE healthbars
-		SET health = LEAST($3::int, health + $4::int), last_updated = now()
+		SET health       = GREATEST(0, LEAST($3::int, health + $4::int)),
+		    last_updated = CASE WHEN $4::int > 0 THEN now() ELSE last_updated END
 		WHERE user_id = $1 AND section = $2
 		RETURNING health, last_updated`
 	var r Record

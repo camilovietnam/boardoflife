@@ -39,11 +39,12 @@ type Store interface {
 	Get(ctx context.Context, userID int64, section string) (Record, error)
 	// Set stores an absolute health value (upsert) and refreshes LastUpdated.
 	Set(ctx context.Context, userID int64, section string, halfPoints int) (Record, error)
-	// AddHealth adds delta half-points, capped at full health. A missing bar
-	// is first created at the default health and the delta applied on top.
-	// It always refreshes
-	// LastUpdated, even when the cap swallows the gain: any activity resets
-	// the decay clock.
+	// AddHealth adds delta half-points (negative to remove health), clamped to
+	// 0..20. A missing bar is first created at the default health and the
+	// delta applied on top. A positive delta always refreshes LastUpdated,
+	// even when the cap swallows the gain: activity resets the decay clock.
+	// A negative delta leaves LastUpdated untouched: a bad event must not
+	// postpone the inactivity decay.
 	AddHealth(ctx context.Context, userID int64, section string, delta int) (Record, error)
 	// Decay applies Decayed to every bar in one atomic statement and returns
 	// how many bars lost health. See Decayed for the rules.

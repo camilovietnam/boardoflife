@@ -2,7 +2,7 @@
 
 A personal dashboard for tracking progress in different areas of life (reading, exercise, and so on). It starts small, with a book tracker, and is meant to grow one area at a time.
 
-The app opens on a login page. After signing in, the login columns expand into the main board: four full-height columns, one per area. Clicking a column slides the others aside, accordion style, and opens that area's panel. Clicking the open column closes it. Only **Books** is implemented so far. The other three columns (Exercise, Learning, Mindfulness) are placeholders.
+The app opens on a login page. After signing in, the login columns expand into the main board: four full-height columns, one per area. Clicking a column slides the others aside, accordion style, and opens that area's panel. Clicking the open column closes it. Only **Books** has a UI so far. Exercise and Mindfulness have a backend only, and Learning is a placeholder.
 
 ## Note
 
@@ -67,6 +67,8 @@ backend/
     auth/              login, logout, sessions, requireAuth/requireRole middleware
     books/             books CRUD handlers, validation, store, health rewards
     exercise/          exercise session log: handlers, validation, store
+    mindfulness/       user-managed event types and event log: handlers, validation, store, health effects
+    calendar/          strict date/month parsing shared by the exercise and mindfulness logs
     healthbars/        health bars: handlers, store, awards, decay job
     booksearch/        book metadata lookup (Google Books, Open Library fallback)
     ratelimit/         small in-memory per-user rate limiter
@@ -107,6 +109,12 @@ All endpoints are documented in [`backend/docs/openapi.yaml`](backend/docs/opena
 | PUT | `/api/healthbars/{section}` | Set health to an absolute value, e.g. `{"health": 7.5}` |
 | GET | `/api/exercise-sessions` | Sessions of one calendar month, `?month=YYYY-MM` (required), oldest first |
 | POST | `/api/exercise-sessions` | Log a session: `{"type": "weight_training"\|"swimming", "date": "YYYY-MM-DD"}`. `date` is optional |
+| GET | `/api/mindfulness-types` | The user's event types with `session_count`, oldest first. Creates the 5 defaults on first access |
+| POST | `/api/mindfulness-types` | `{"name", "kind": "positive"\|"negative", "icon"?}`. 409 on duplicate name (case-insensitive) or over 50 types |
+| PUT | `/api/mindfulness-types/{id}` | Full replace. 409 when changing `kind` of a type that has sessions |
+| DELETE | `/api/mindfulness-types/{id}` | 204. 409 with `session_count` when the type has sessions |
+| GET | `/api/mindfulness-sessions` | Events of one calendar month, `?month=YYYY-MM` (required), oldest first, with their type's fields |
+| POST | `/api/mindfulness-sessions` | Log an event: `{"type_id", "date"?: "YYYY-MM-DD", "note"?}` |
 
 Errors are JSON: `{"error": "message"}`, and validation errors add `"fields": {"name": "message"}`.
 
@@ -137,16 +145,30 @@ Backend only so far (no UI yet). A session has a `type` (`weight_training` or `s
 - `GET /api/exercise-sessions?month=YYYY-MM` returns that calendar month's sessions ordered by date and then id, which is what a GitHub-style calendar needs. An empty month returns `"items": []`.
 - Sessions can't be edited or deleted yet. Each logged session earns health, see [Health bars](#health-bars).
 
+## Mindfulness
+
+Backend only so far (no UI yet). The user keeps a list of event **types**, each `positive` or `negative`, and logs **sessions** (events) of those types.
+
+- Types are per user and editable (name, kind, icon). Names are 1 to 60 characters, unique per user ignoring case, and a user may have at most 50 types.
+- Defaults: every user gets Meditation, Phone downtime, Hiking in nature, Socializing (positive) and Fit of anger (negative), exactly once. Existing users were seeded by the migration. For everyone else it happens on the first access to the types (list or create), recorded in `mindfulness_seeded_users`, so it also works for the bootstrap admin created after the migrations. A deleted default is never re-created, and concurrent first requests cannot double-seed.
+- Icons are a fixed whitelist the frontend draws as SVGs: `lotus`, `phone_off`, `mountain`, `people`, `flame`, `heart` (the default), `sun`, `moon`, `leaf`, `water`, `music`, `cloud`. The whitelist lives in Go only, so adding an icon needs no migration.
+- A session has a type, a `date` and an optional `note` (trimmed, up to 500 characters, blank becomes null). `date` follows the same rules as [Exercise](#exercise): the user's local calendar day, defaulting to the current UTC date, between 2000-01-01 and UTC today + 1 day. Several sessions per day are allowed. Sessions can't be edited or deleted yet.
+- `GET /api/mindfulness-sessions?month=YYYY-MM` returns the month's sessions ordered by date and then id, with the type's name, kind and icon. An empty month returns `"items": []`.
+- A type that has sessions can't be deleted (409 with `session_count`; the database foreign key backs the check up, so a race can't cause a 500) and its `kind` can't be changed (409), so history and health points stay consistent. Renaming and changing the icon are always allowed.
+- Everything is per user: another user's type id is a 404, and a session can't use another user's type (400 on `type_id`).
+- Health: a positive event adds 1.0 to the mindfulness bar, a negative one removes 1.0, see [Health bars](#health-bars).
+
 ## Health bars
 
 Each life area has a health bar from 0 to 10 in steps of 0.5, new bars start at 5/10 (10 points in the database, which stores half-points: 0 to 20). A migration gives every existing user a bar for each section at 5/10 without touching bars that already exist; bars of users created later are created lazily on first use, also at 5/10. The starting value is the `healthbars.health` column default, so it lives in one place.
 
 - Books earn health: a new book +0.5, moving a book's progress forward +1, finishing a book (reaching 100%) +2 instead of +1. Lowering progress or editing only the rating or title earns nothing. Deleting earns nothing.
 - Exercise earns health: every logged session +2.0, for both types. A missing bar is created at 5 first and the gain applied on top (a first session gives 7). Every successfully created session earns it regardless of its `date`, so backfilling past days also earns health; sessions can't be deleted yet, so this can be farmed by logging many sessions. Rejected requests (400/401) earn nothing.
+- Mindfulness changes health both ways: a positive event +1.0, a negative event -1.0 (not below 0). A missing bar is created at 5 first and the change applied on top. A negative event does **not** reset the bar's `last_updated`: a bad event must not postpone the inactivity decay. A positive event resets it like any other activity. Rejected requests (400/401/404/409) change nothing.
 - Every gain is capped at 10 and resets the bar's `last_updated`, even when the bar is already full.
 - Decay: a bar loses 0.5 for every full `HEALTH_BAR_TIMEOUT` (24h by default) without activity, down to 0. A job inside the backend process (a goroutine, no cron daemon) runs at startup and then every `HEALTH_BAR_CHECK_INTERVAL`. It advances `last_updated` by whole timeouts, not to now, so the schedule keeps its phase. Bars already at 0 are skipped.
 - After downtime the missed decay is applied all at once on the next start, so a long outage can cost several points.
-- Awarding is best-effort: if it fails, the book or exercise request still succeeds and a warning is logged.
+- Awarding is best-effort: if it fails, the book, exercise or mindfulness request still succeeds and a warning is logged.
 
 ## Design
 
@@ -165,6 +187,6 @@ Each life area has a health bar from 0 to 10 in steps of 0.5, new bars start at 
 
 - The login, board and Books UI were verified by build and API checks only. They have not been reviewed visually in a browser.
 - The rate limiter and lookup cache are in-memory, so they are per backend instance.
-- The other three areas have no features yet.
+- Learning has no features yet, and Exercise and Mindfulness have no UI.
 - No user-management endpoints or UI.
 - Ideas: Google Books key for descriptions, proxying cover images through the backend, a hot-reload dev setup for the frontend, and more areas such as exercise tracking.

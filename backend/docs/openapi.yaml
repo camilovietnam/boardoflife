@@ -37,6 +37,11 @@ tags:
       book +0.5; see `POST /api/books` and `PUT /api/books/{id}` for the rest.
       Exercise: logging a session +2.0; see `POST /api/exercise-sessions`.
 
+      **Loss.** Only mindfulness has one: logging a negative event removes 1.0
+      (not below 0) and does NOT touch `last_updated`, so it never postpones
+      the decay; see `POST /api/mindfulness-sessions`. A positive mindfulness
+      event gains +1.0 like any other activity.
+
       **Decay.** A background job inside the backend runs at startup and then
       every `HEALTH_BAR_CHECK_INTERVAL` (default 1h). A bar above 0 loses 0.5
       for every full `HEALTH_BAR_TIMEOUT` (default 24h) elapsed since
@@ -56,6 +61,33 @@ tags:
       their own local time, as sent by the client. It is deliberately not
       derived from `created_at`, so there are no UTC day-boundary surprises.
       Several sessions on the same day are allowed.
+  - name: Mindfulness
+    description: >-
+      The authenticated user's mindfulness event types and logged events.
+      Users only ever see and modify their own data; another user's id
+      answers 404 (types) or 400 `type_id` (sessions). All responses are
+      `Cache-Control: no-store`.
+
+      **Types** are editable per user (name, kind, icon). Each user gets five
+      defaults exactly once, on the first access to the types (list or
+      create): Meditation, Phone downtime, Hiking in nature, Socializing
+      (positive) and Fit of anger (negative). They are never re-created, even
+      after the user deletes them. A user may have at most 50 types.
+
+      **Sessions** cannot be edited or deleted yet. A session's `date` is the
+      calendar day the user says it happened, in their own local time, as sent
+      by the client, not derived from `created_at`. A type with sessions can
+      be neither deleted nor have its `kind` changed.
+
+      **Health.** Every successfully created session changes the user's
+      `mindfulness` health bar: a positive type +1.0, a negative type -1.0
+      (stored as +2 / -2 half-points), clamped to 0..10. A missing bar is
+      created at 5.0 first and the change applied on top. A positive event
+      resets the bar's `last_updated` (activity restarts the decay clock); a
+      negative event does NOT touch `last_updated`, so a bad event never
+      postpones the inactivity decay. Applying it is best-effort: if it
+      fails, the session is still created. Rejected requests (400, 401, 404,
+      409, 413) change nothing.
 
 paths:
   /api/health:
@@ -776,6 +808,337 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/mindfulness-types:
+    get:
+      tags: [Mindfulness]
+      summary: List the user's mindfulness types
+      description: >-
+        Ordered by `id` ascending. The first call for a user also creates the
+        five default types (once, ever). `session_count` is the number of the
+        user's sessions of any date that use the type.
+      operationId: listMindfulnessTypes
+      security:
+        - session: []
+      responses:
+        "200":
+          description: The user's types.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MindfulnessTypeList"
+        "401":
+          description: Missing, unknown or expired session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    post:
+      tags: [Mindfulness]
+      summary: Create a mindfulness type
+      description: >-
+        `name` is trimmed (1 to 60 characters) and unique per user,
+        case-insensitively. `icon` defaults to `heart`. A user may have at
+        most 50 types (the defaults count); going over answers 409. Request
+        bodies are limited to 2 KiB.
+      operationId: createMindfulnessType
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MindfulnessTypeInput"
+      responses:
+        "201":
+          description: Created.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MindfulnessType"
+        "400":
+          description: Malformed JSON, unknown fields, or invalid `name`, `kind` or `icon`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "401":
+          description: Missing, unknown or expired session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A type with this name already exists (`fields.name`), or the user already has 50 types (no `fields`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MindfulnessConflict"
+        "413":
+          description: Request body too large.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/mindfulness-types/{id}:
+    put:
+      tags: [Mindfulness]
+      summary: Replace a mindfulness type
+      description: >-
+        Full replacement of `name`, `kind` and `icon` (an omitted `icon`
+        resets to `heart`). Renaming and changing the icon are always allowed.
+        Changing `kind` of a type that already has sessions answers 409,
+        because the history and the health points already applied must stay
+        consistent. Sending the current kind is not a change. Request bodies
+        are limited to 2 KiB.
+      operationId: replaceMindfulnessType
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/MindfulnessTypeId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MindfulnessTypeInput"
+      responses:
+        "200":
+          description: The updated type.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MindfulnessType"
+        "400":
+          description: Malformed JSON, unknown fields, or invalid `name`, `kind` or `icon`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "401":
+          description: Missing, unknown or expired session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such type for this user (also for other users' types and malformed ids).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Another type already has this name (`fields.name`), or the kind cannot change because the type has sessions (`fields.kind`, `session_count`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MindfulnessConflict"
+        "413":
+          description: Request body too large.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    delete:
+      tags: [Mindfulness]
+      summary: Delete a mindfulness type
+      description: >-
+        Only a type without sessions can be deleted. This is guaranteed by a
+        count check and by the database foreign key (`ON DELETE RESTRICT`), so
+        a session logged concurrently also yields 409, never 500. Deleted
+        default types are not re-created.
+      operationId: deleteMindfulnessType
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/MindfulnessTypeId"
+      responses:
+        "204":
+          description: Deleted.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+        "401":
+          description: Missing, unknown or expired session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such type for this user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The type has sessions; `session_count` says how many.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MindfulnessConflict"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/mindfulness-sessions:
+    get:
+      tags: [Mindfulness]
+      summary: List the user's mindfulness sessions of one month
+      description: >-
+        All sessions whose `date` falls inside the given calendar month
+        (first day inclusive, first day of the next month exclusive), ordered
+        by `date` ascending, then `id` ascending, with their type's fields. A
+        month without sessions returns an empty `items` array.
+      operationId: listMindfulnessSessions
+      security:
+        - session: []
+      parameters:
+        - name: month
+          in: query
+          required: true
+          description: Calendar month, `YYYY-MM`, from 2000-01 to 2100-12.
+          schema:
+            type: string
+            pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+            example: "2026-03"
+      responses:
+        "200":
+          description: The month's sessions.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MindfulnessSessionList"
+        "400":
+          description: Missing or invalid `month`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "401":
+          description: Missing, unknown or expired session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    post:
+      tags: [Mindfulness]
+      summary: Log a mindfulness session
+      description: >-
+        `type_id` must be one of the user's own types; an unknown id or
+        another user's id answers 400 with `fields.type_id`. `date` is the
+        calendar day of the event in the user's local time. When omitted, the
+        current UTC date is used. It must be a real date in strict
+        `YYYY-MM-DD` format, not before 2000-01-01 and not later than the
+        current UTC date plus one day (to allow for time zones ahead of UTC).
+        `note` is trimmed, at most 500 characters, and blank is stored as
+        null. Request bodies are limited to 4 KiB.
+
+
+        Health side effect on the `mindfulness` bar: a positive type adds 1.0
+        (2 half-points) and resets `last_updated`; a negative type removes
+        1.0 and leaves `last_updated` untouched. Clamped to 0..10; a missing
+        bar is created at 5.0 first. Applied regardless of the session
+        `date`. Best-effort: if it fails, the session is still created.
+        Rejected requests change nothing.
+      operationId: createMindfulnessSession
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MindfulnessSessionInput"
+      responses:
+        "201":
+          description: Created.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MindfulnessSession"
+        "400":
+          description: Malformed JSON, unknown fields, an invalid `date` or `note`, or a missing, unknown or foreign `type_id`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "401":
+          description: Missing, unknown or expired session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: Request body too large.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
 components:
   securitySchemes:
     session:
@@ -785,6 +1148,14 @@ components:
       description: Opaque session token set by `POST /api/auth/login`.
 
   parameters:
+    MindfulnessTypeId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
     HealthbarSection:
       name: section
       in: path
@@ -1099,3 +1470,146 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ExerciseSession"
+    MindfulnessKind:
+      type: string
+      enum: [positive, negative]
+      description: >-
+        `positive` events add 1.0 to the mindfulness health bar, `negative`
+        ones remove 1.0.
+    MindfulnessIcon:
+      type: string
+      enum: [lotus, phone_off, mountain, people, flame, heart, sun, moon, leaf, water, music, cloud]
+      description: Key of an icon the frontend draws.
+    MindfulnessType:
+      type: object
+      required: [id, name, kind, icon, session_count, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 3
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+          example: Meditation
+        kind:
+          $ref: "#/components/schemas/MindfulnessKind"
+        icon:
+          $ref: "#/components/schemas/MindfulnessIcon"
+        session_count:
+          type: integer
+          minimum: 0
+          description: Number of the user's sessions that use this type.
+        created_at:
+          type: string
+          format: date-time
+    MindfulnessTypeInput:
+      type: object
+      additionalProperties: false
+      required: [name, kind]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+          description: Trimmed; must not be blank; unique per user, case-insensitively.
+        kind:
+          $ref: "#/components/schemas/MindfulnessKind"
+        icon:
+          allOf:
+            - $ref: "#/components/schemas/MindfulnessIcon"
+          nullable: true
+          default: heart
+    MindfulnessTypeList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MindfulnessType"
+    MindfulnessConflict:
+      type: object
+      required: [error]
+      description: Body of every 409 of the mindfulness types endpoints.
+      properties:
+        error:
+          type: string
+          example: cannot delete a type that has sessions
+        fields:
+          type: object
+          description: Present for a duplicate name (`name`) and a refused kind change (`kind`).
+          additionalProperties:
+            type: string
+          example:
+            name: already exists
+        session_count:
+          type: integer
+          minimum: 1
+          description: Present when sessions block the delete or the kind change.
+    MindfulnessSession:
+      type: object
+      required: [id, type_id, type_name, kind, icon, date, note, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 12
+        type_id:
+          type: integer
+          format: int64
+        type_name:
+          type: string
+          description: Current name of the type.
+        kind:
+          $ref: "#/components/schemas/MindfulnessKind"
+        icon:
+          $ref: "#/components/schemas/MindfulnessIcon"
+        date:
+          type: string
+          format: date
+          description: Calendar day of the event in the user's local time.
+          example: "2026-03-10"
+        note:
+          type: string
+          nullable: true
+          maxLength: 500
+        created_at:
+          type: string
+          format: date-time
+          description: When the server stored the session. Not used for the calendar.
+    MindfulnessSessionInput:
+      type: object
+      additionalProperties: false
+      required: [type_id]
+      properties:
+        type_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: One of the user's own types.
+        date:
+          type: string
+          format: date
+          nullable: true
+          description: >-
+            Strict `YYYY-MM-DD`, from 2000-01-01 to the current UTC date plus
+            one day. Defaults to the current UTC date.
+          example: "2026-03-10"
+        note:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: Trimmed; blank is stored as null.
+    MindfulnessSessionList:
+      type: object
+      required: [month, items]
+      properties:
+        month:
+          type: string
+          example: "2026-03"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MindfulnessSession"

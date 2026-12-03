@@ -20,6 +20,8 @@
   let announcement = $state(''); // polite live text; only set by refresh(), never on first load
   let pulse = $state(0); // bump to replay the flash overlay
   let gain = $state(null); // { amount, id } floating popup (aria-hidden)
+  let loss = $state(null); // { amount, id } floating loss popup (aria-hidden)
+  let hit = $state(0);
   let popTimer;
 
   const state = $derived(health <= 3 ? 'critical' : health <= 6 ? 'weakened' : 'healthy');
@@ -54,16 +56,28 @@
       const word = delta > 0 ? 'increased' : 'decreased';
       announcement = `${label} health ${word} by ${fmt(Math.abs(delta))}, now ${fmt(next)} out of ${fmt(m)}.`;
       if (delta > 0) reward(delta);
+      else penalize(-delta);
     } catch {
       // keep the old value; never disturb the book flow
     }
   }
 
   function reward(delta) {
+    loss = null;
     pulse += 1;
     gain = { amount: (gain?.amount ?? 0) + delta, id: pulse };
     clearTimeout(popTimer);
     popTimer = setTimeout(() => (gain = null), POP_MS);
+  }
+
+  // Loss feedback: the fill drops at once (the white trail drains behind it) and a "−N HP"
+  // chip floats up. The text and the arrow carry the meaning, not the color.
+  function penalize(amount) {
+    gain = null;
+    hit += 1;
+    loss = { amount: (loss?.amount ?? 0) + amount, id: hit };
+    clearTimeout(popTimer);
+    popTimer = setTimeout(() => (loss = null), POP_MS);
   }
 
   async function load() {
@@ -163,6 +177,11 @@
       <span class="pop" aria-hidden="true">+{fmt(gain.amount)} HP</span>
     {/key}
   {/if}
+  {#if loss}
+    {#key loss.id}
+      <span class="pop loss" aria-hidden="true">▼ −{fmt(loss.amount)} HP</span>
+    {/key}
+  {/if}
   <p class="sr-only" role="status" aria-live="polite">{announcement}</p>
 </div>
 
@@ -240,6 +259,8 @@
   @keyframes flash { 0% { transform: translateX(-100%); opacity: 1; } 70% { opacity: 1; } 100% { transform: translateX(100%); opacity: 0; } }
   .pop { position: absolute; z-index: 2; right: 0.6rem; top: 0.2rem; padding: 0.1rem 0.5rem; font-size: 0.85rem; font-weight: 700; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; color: #14532d; background: #fff; border: 2px solid #14532d; box-shadow: 3px 3px 0 var(--space-indigo); pointer-events: none; animation: rise 1.7s cubic-bezier(0.2, 0.8, 0.2, 1) forwards; }
   @keyframes rise { 0% { opacity: 0; transform: translateY(8px) scale(0.85); } 15% { opacity: 1; transform: translateY(-6px) scale(1.08); } 30% { transform: translateY(-10px) scale(1); } 75% { opacity: 1; } 100% { opacity: 0; transform: translateY(-34px); } }
+  .pop.loss { color: #8a1015; border: 2px dashed #8a1015; animation-name: sink; }
+  @keyframes sink { 0% { opacity: 0; transform: translateY(-8px) scale(0.85); } 15% { opacity: 1; transform: translateY(2px) scale(1.08); } 30% { transform: translateY(6px) scale(1); } 75% { opacity: 1; } 100% { opacity: 0; transform: translateY(30px); } }
 
   .skeleton .track { background: #e6e2ec; }
   .skeleton .cuts { background: repeating-linear-gradient(90deg, transparent 0 calc(var(--seg) - 3px), #fff calc(var(--seg) - 3px) var(--seg)); }

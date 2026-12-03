@@ -82,15 +82,18 @@ async function requestWithFields(path, opts) {
   if (res.ok) return res.status === 204 ? null : res.json();
   let message = '';
   let fields = {};
+  let data = {};
   try {
     const body = await res.json();
     if (typeof body?.error === 'string') message = body.error;
     if (body?.fields && typeof body.fields === 'object') fields = body.fields;
+    if (body && typeof body === 'object') data = body; // extra keys such as session_count
   } catch {
     // empty or non-JSON body
   }
   const err = new ApiError(res.status, message);
   err.fields = fields;
+  err.data = data;
   err.retryAfter = res.headers.get('Retry-After');
   throw err;
 }
@@ -150,6 +153,47 @@ export function listExerciseSessions(month, { signal } = {}) {
 /** { type, date } with date = the user's LOCAL "YYYY-MM-DD". -> the created Session (201). */
 export function createExerciseSession({ type, date }) {
   return requestWithFields('/api/exercise-sessions', { method: 'POST', body: { type, date } });
+}
+
+/**
+ * Mindfulness event types.
+ * Type: { id, name, kind: 'positive' | 'negative', icon, session_count, created_at }
+ * Errors carry err.fields and err.data (e.g. err.data.session_count on a 409).
+ * -> { items: [Type] }
+ */
+export function listMindfulnessTypes({ signal } = {}) {
+  return requestWithFields('/api/mindfulness-types', { method: 'GET', signal });
+}
+
+/** { name, kind, icon? } -> Type (201) */
+export function createMindfulnessType({ name, kind, icon }) {
+  return requestWithFields('/api/mindfulness-types', { method: 'POST', body: { name, kind, icon } });
+}
+
+/** Full replace: { name, kind, icon } -> Type */
+export function updateMindfulnessType(id, { name, kind, icon }) {
+  return requestWithFields(`/api/mindfulness-types/${encodeURIComponent(id)}`, { method: 'PUT', body: { name, kind, icon } });
+}
+
+/** 204 on success; 409 (with err.data.session_count) when sessions use the type. */
+export function deleteMindfulnessType(id) {
+  return requestWithFields(`/api/mindfulness-types/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+/**
+ * month is "YYYY-MM". Pass an AbortSignal to cancel a stale request (rejects with AbortError).
+ * -> { month, items: [{ id, type_id, type_name, kind, icon, date, note, created_at }] }
+ */
+export function listMindfulnessSessions(month, { signal } = {}) {
+  const params = new URLSearchParams({ month });
+  return requestWithFields(`/api/mindfulness-sessions?${params}`, { method: 'GET', signal });
+}
+
+/** { type_id, date, note? } with date = the user's LOCAL "YYYY-MM-DD". -> the created Session (201). */
+export function createMindfulnessSession({ type_id, date, note }) {
+  const body = { type_id, date };
+  if (note) body.note = note;
+  return requestWithFields('/api/mindfulness-sessions', { method: 'POST', body });
 }
 
 export function logout() {
